@@ -11,7 +11,6 @@ from bofus.rkhs import RBFMixture
 
 from exopt.control_loop import decode_profile, encode_profile
 
-BATCHES = 10  # batch means for the standard error of segments with fewer than 2 valid gaits (older trials)
 FULL_CYCLE = 0.95 * 2 * np.pi  # phase span of a complete gait, so a cut one (a segment's first) is left out
 STREAM = "stream.jsonl"  # every sample while the experiment is open: {"keys": [...]} headers, value rows, {"event": {...}}
 STREAM_DECIMALS = 5  # of the recorded values
@@ -66,13 +65,10 @@ def save_settings(exp_dir: str, settings: Settings) -> None:
     path.write_text(json.dumps(settings._asdict(), indent=1))
 
 
-def load_settings(exp_dir: str | None) -> Settings:
-    """The folder's settings; defaults for any missing (older experiments have none)."""
-    try:
-        record = json.loads((Path(exp_dir) / "settings.json").read_text()) if exp_dir else {}
-    except (OSError, json.JSONDecodeError):
-        record = {}
-    return DEFAULT._replace(**{k: type(DEFAULT._asdict()[k])(v) for k, v in record.items() if k in Settings._fields})
+def load_settings(exp_dir: str) -> Settings:
+    """The folder's settings, the defaults if it has none yet."""
+    path = Path(exp_dir) / "settings.json"
+    return Settings(**json.loads(path.read_text())) if path.exists() else DEFAULT
 
 
 def penalized_power(samples: dict, beta: float = DEFAULT.beta) -> np.ndarray:
@@ -114,26 +110,18 @@ def gait_estimate(samples: dict, settings: Settings = DEFAULT) -> tuple[float, f
     """Loss over the valid gaits (minus their mean penalized power), its SE, and how many there are.
 
     The SE is the spread of the per-gait losses over sqrt(gaits): gaits are the independent units, samples within one
-    are not. Under 2 valid gaits (older trials), loss and SE fall back to all samples, the SE by batch means."""
+    are not. Both are NaN under 2 valid gaits."""
     power, gaits = penalized_power(samples, settings.beta), gait_slices(samples, settings)
     if len(gaits) < 2:
-        return -float(power.mean()), standard_error(power), len(gaits)
+        return math.nan, math.nan, len(gaits)
     per_gait = np.array([-power[gait].mean() for gait in gaits])
     loss = -float(np.concatenate([power[gait] for gait in gaits]).mean())
     return loss, float(per_gait.std(ddof=1) / np.sqrt(len(gaits))), len(gaits)
 
 
-def standard_error(values: np.ndarray, batches: int = BATCHES) -> float:
-    """Standard error of the mean by batch means, robust to the within-cycle correlation."""
-    if len(values) < 2 * batches:
-        return float(np.std(values, ddof=1) / np.sqrt(len(values))) if len(values) > 1 else float("nan")
-    means = np.array([b.mean() for b in np.array_split(values, batches)])
-    return float(means.std(ddof=1) / np.sqrt(batches))
-
-
 def pessimistic_best(rule: dict, z: float) -> float:
     """Upper end of the best observed profile's posterior interval."""
-    return rule["best_mean"] + z * rule.get("best_sd", 0.0)
+    return rule["best_mean"] + z * rule["best_sd"]
 
 
 def stop_reason(loss: float, se: float, gaits: int, rule: dict, settings: Settings) -> str | None:
@@ -215,7 +203,7 @@ def _read(path: Path, mtime: float, settings: Settings) -> Trial:
     record = json.loads(path.read_text())
     samples = {c: np.asarray(v) for c, v in record["samples"].items()}
     index = int(path.stem.removeprefix("trial"))
-    return Trial(index, decode_profile(record), samples, settings, float(record.get("power_assist", 0.0)))
+    return Trial(index, decode_profile(record), samples, settings, float(record["power_assist"]))
 
 
 class StreamLog:
@@ -288,5 +276,3 @@ def load(exp_dir: str) -> list[Trial]:
     paths, settings = (Path(exp_dir) / "data").glob("trial*.json"), load_settings(exp_dir)
     trials = [_read(p, p.stat().st_mtime, settings) for p in paths]
     return sorted(trials, key=lambda t: t.index)
-
-

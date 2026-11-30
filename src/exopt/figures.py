@@ -351,7 +351,7 @@ def profiles_figure(history: list[experiment.Trial], selected: int | None, p: Pa
     title = "profiles tried"
     if not history:
         return placeholder(p, "no trials yet", title, 320)
-    best = min(history, key=lambda t: t.loss)
+    best = min(history, key=lambda t: np.nan_to_num(t.loss, nan=np.inf))
     chosen = next((t for t in history if t.index == selected and t is not best), None)
     others = [t for t in history if t is not best and t is not chosen]
 

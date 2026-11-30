@@ -266,7 +266,7 @@ def run_session(samples, profiles, exp_dir: str, settings: experiment.Settings) 
         # ramp down to zero while the next proposal is computed
         streams.release(profiles)
         trial = experiment.save(exp_dir, index, profile, collected, settings)
-        best_loss = min([t.loss for t in history] + [trial.loss])
+        best_loss = np.nanmin([t.loss for t in history] + [trial.loss])
         print(f"trial {index}: {len(experiment.gait_slices(trial.samples, settings))} valid gaits ({reason}), "
               f"loss {trial.loss:.4f} ± {trial.se:.4f} (best {best_loss:.4f})")
 
