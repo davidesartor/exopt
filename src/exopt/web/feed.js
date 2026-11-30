@@ -1,6 +1,6 @@
-function(theme, span) {
+function(theme) {
     const S = window.exoFeed = window.exoFeed || {skip: 0, traces: 0, paused: false, gen: 0};
-    Object.assign(S, {theme, span, cursor: null, shown: {}, gen: S.gen + 1});
+    Object.assign(S, {theme, cursor: null, shown: {}, gen: S.gen + 1});
     if (S.running) return null;
     S.running = true;
     const config = {displaylogo: false, responsive: true};
@@ -53,7 +53,7 @@ function(theme, span) {
     // a request continues from the reply before it, so the next one is sent while this one is drawn
     const request = () => {
         const gen = S.gen;
-        const query = new URLSearchParams({theme: S.theme || "", span: S.span || "window",
+        const query = new URLSearchParams({theme: S.theme || "",
             paused: S.paused ? 1 : 0, cursor: S.cursor ?? "", ...S.shown});
         return fetch("live-feed?" + query).then(r => r.json()).then(feed => ({feed, gen}), () => ({gen: -1}));
     };

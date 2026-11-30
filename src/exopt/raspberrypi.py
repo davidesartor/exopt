@@ -1,11 +1,9 @@
-"""The Pi over ssh, in-process (no ssh client or setup, Windows too): routes, forwarded ports, its copy of exopt."""
+"""The Pi over ssh, in-process: saved connections, forwarded ports, its copy of exopt; or simulated legs here."""
 
-from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
 import importlib.util
 import io
 import json
-import os
 import re
 import shlex
 import signal
@@ -20,82 +18,78 @@ import paramiko
 
 USER = "pi"
 CHECKOUT = "exo_files/exopt"  # the Pi's copy of exopt, from its home folder
-# ways to the Pi, all tried at once: the first here that answers is used (scripts/pi-setup.sh sets them up)
-ROUTES = {"wifi": "exo-pi.local", "hotspot": "10.42.0.1", "usb": "10.55.0.1"}
-HOTSPOT = "exo-hotspot"  # the Pi's NetworkManager profile of its own wifi network
 SETTINGS_FILE = Path.home() / ".config" / "exopt" / "pi.json"
 KEPT = 20000  # characters of a command's output kept
 REPO = Path(__file__).resolve().parents[2]
 COPIED = ("src", "pyproject.toml", "uv.lock")  # what the Pi runs: this computer's files as they are, committed or not
+MOCK = "mock"  # a connection's address for simulated legs on this computer
 
 
-def load_settings() -> dict:
-    """This computer's {wifi: the Pi's address on the lab wifi, password: its ssh password}."""
+def load_connections() -> list[dict]:
+    """This computer's saved ways to the Pi, one per network or device: [{name, address, password}]."""
     try:
-        saved = json.loads(SETTINGS_FILE.read_text())
-    except (OSError, ValueError):
-        saved = {}
-    return dict(wifi=ROUTES["wifi"], password="") | (saved if isinstance(saved, dict) else {})
+        return json.loads(SETTINGS_FILE.read_text())["connections"]
+    except (OSError, ValueError, KeyError):
+        return []
 
 
-def save_settings(wifi: str, password: str) -> None:
-    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
-    SETTINGS_FILE.write_text(json.dumps(dict(wifi=wifi, password=password), indent=1))
-    SETTINGS_FILE.chmod(0o600)
+def connect(connection: dict, ports: tuple[int, ...]) -> "Tunnel | Local":
+    """The Pi at a saved connection, or this computer standing in for it when the address is `mock`."""
+    return Local(ports) if connection["address"].strip().lower() == MOCK else Tunnel(connection, ports)
 
 
-def answering(routes: dict[str, str], port: int = 22) -> str | None:
-    """The first route whose ssh port answers."""
+def ports_taken(ports: tuple[int, ...]) -> list[int]:
+    """Ports already listened on here: another dashboard's tunnel to the Pi, or its mock."""
+    taken = []
+    for port in ports:
+        with socket.socket() as probe:
+            if probe.connect_ex(("127.0.0.1", port)) == 0:
+                taken.append(port)
+    return taken
 
-    def answers(address: str) -> bool:
-        try:
-            socket.create_connection((address, port), timeout=3).close()
-            return True
-        except OSError:
-            return False
 
-    with ThreadPoolExecutor(len(routes)) as pool:
-        answered = list(pool.map(answers, routes.values()))
-    return next((route for route, up in zip(routes, answered) if up), None)
+def taken_message(ports: list[int]) -> str:
+    return f"Ports {ports} are in use here: another dashboard is connected (to the Pi or a mock). Disconnect it first."
 
 
 class Tunnel:
-    """One ssh connection to the Pi over the route that answers, forwarding localhost ports to the same ports there."""
+    """One ssh connection to the Pi at a saved connection's address, forwarding localhost ports to the same ports there."""
 
-    def __init__(self, routes: dict[str, str], password: str, ports: tuple[int, ...]):
-        self.target = "the Pi"
-        self.route: str | None = None
+    def __init__(self, connection: dict, ports: tuple[int, ...]):
+        self.target = f"{USER}@{connection['address']}"
         self.error: str | None = None
         self.connected = False
         self.closed = False
         self.command: RemoteCommand | None = None
         self.client = paramiko.SSHClient()
         self.servers: list[socketserver.ThreadingTCPServer] = []
-        threading.Thread(target=self.run, args=(routes, password, ports), daemon=True).start()
+        threading.Thread(target=self.run, args=(connection["address"], connection["password"], ports),
+                         daemon=True).start()
 
-    def run(self, routes: dict[str, str], password: str, ports: tuple[int, ...]) -> None:
+    def run(self, address: str, password: str, ports: tuple[int, ...]) -> None:
         try:
-            self.route = answering(routes)
-            if self.route is None:
-                tried = ", ".join(f"{route} ({address})" for route, address in routes.items())
-                raise OSError(f"No answer over {tried}. Join the lab wifi or the Pi's exo-pi wifi, or plug in the "
-                              "USB-C cable.")
-            self.target = f"{self.route} · {USER}@{routes[self.route]}"
             self.client.load_system_host_keys()
             self.client.set_missing_host_key_policy(paramiko.AutoAddPolicy())
             # a blank password falls back to the ssh agent and the default keys
-            self.client.connect(routes[self.route], 22, USER, password=password or None, timeout=5, banner_timeout=10,
+            self.client.connect(address, 22, USER, password=password or None, timeout=5, banner_timeout=10,
                                 auth_timeout=10, look_for_keys=not password, allow_agent=not password)
             transport = self.client.get_transport()
             assert transport is not None
             transport.set_keepalive(5)
+            if taken := ports_taken(ports):
+                self.error = taken_message(taken)
+                self.close()
+                return
             for port in ports:
                 self.servers.append(forward_server(transport, port))
             self.connected = True
             if self.closed:  # disconnected while connecting
                 self.close()
         except paramiko.AuthenticationException:
-            self.error = f"{USER}'s password was refused: set it under Settings."
+            self.error = f"{USER}'s password was refused: fix it in {SETTINGS_FILE}."
+            self.close()
+        except OSError as error:
+            self.error = f"No answer from {address} ({error}). Is this computer on that connection's network?"
             self.close()
         except Exception as error:
             self.error = str(error) or type(error).__name__
@@ -139,23 +133,6 @@ class Tunnel:
         stdin.channel.shutdown_write()
         if stdout.channel.recv_exit_status():
             raise OSError(stderr.read().decode().strip() or "tar failed")
-
-    def execute(self, command: str, timeout: float = 30) -> str:
-        """Run a short shell command on the Pi and wait for its stdout."""
-        _, stdout, _ = self.client.exec_command(command, timeout=timeout)
-        return stdout.read().decode()
-
-    def hotspot_on(self) -> bool:
-        return HOTSPOT in self.execute("nmcli -t -f NAME con show --active").splitlines()
-
-    def switch_wifi(self, hotspot: bool) -> None:
-        """Turn the Pi's hotspot on, or off for the lab wifi (back on if that isn't joined within 30 s).
-
-        Detached from this session, which the switch drops unless it runs over usb."""
-        switch = f"sudo nmcli con up {HOTSPOT}" if hotspot else (
-            f"sudo nmcli con down {HOTSPOT}; sleep 30; "
-            f"nmcli -t -f TYPE,STATE dev | grep -qx wifi:connected || sudo nmcli con up {HOTSPOT}")
-        self.execute(f"nohup sh -c {shlex.quote(switch)} >/dev/null 2>&1 &")
 
     def close(self) -> None:
         # ctrl-c first, so the controller releases the drives before the session drops
@@ -202,19 +179,22 @@ class RemoteCommand:
 
 
 class Local:
-    """This computer standing in for the Pi's Tunnel: a controller script (simulated legs) runs here, nothing forwarded."""
+    """This computer standing in for the Pi's Tunnel: its scripts run here on simulated legs, nothing forwarded."""
 
-    target, route, error, connected = "this computer", "local", None, True
+    target, connected = "simulated legs on this computer", True
 
-    def __init__(self):
-        self.closed = False
+    def __init__(self, ports: tuple[int, ...]):
         self.command: LocalCommand | None = None
+        # the mock controller binds the ports itself; taken, this dashboard would reach whatever holds them
+        taken = ports_taken(ports)
+        self.closed = bool(taken)
+        self.error = taken_message(taken) if taken else None
 
     def alive(self) -> bool:
         return not self.closed
 
     def start(self, script: str) -> "LocalCommand":
-        self.command = LocalCommand(str(REPO / script))
+        self.command = LocalCommand(str(REPO / script))  # drives_mock swaps in the simulated drives
         return self.command
 
     def close(self) -> None:
@@ -222,6 +202,7 @@ class Local:
             self.command.interrupt()
             self.command.wait(5)
             self.command.process.terminate()
+            self.command.wait(2)  # its ports free for the next session
         self.closed = True
 
 
@@ -230,10 +211,8 @@ class LocalCommand:
 
     def __init__(self, script: str):
         self.output = ""
-        # its own process group on Windows, so a ctrl-break reaches it alone
-        group = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else {}
-        self.process = subprocess.Popen([sys.executable, "-u", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
-                                        text=True, errors="replace", **group)
+        self.process = subprocess.Popen([sys.executable, "-u", "-m", "exopt.drives_mock", script], stdout=subprocess.PIPE, stderr=subprocess.STDOUT,
+                                        text=True, errors="replace")
         threading.Thread(target=self.read, daemon=True).start()
 
     def read(self) -> None:

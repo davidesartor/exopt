@@ -28,7 +28,7 @@ AMPLITUDE_PER_CADENCE = -0.5  # d log amplitude / d log cadence: on a treadmill,
 PACE_DRIFT_SD, PACE_DRIFT_TIME = 0.03, 300.0  # slow OU drift of log cadence, [s]
 SPEED_CHANGE_EVERY, SPEED_CHANGE_SD, SPEED_CHANGE_TIME = 300.0, 0.15, 5.0  # [s], log cadence, [s]
 MAX_PACE_SHIFT = 0.5  # bound on the log cadence level
-WALK_TIME, STAND_TIME = 10.0, 10.0  # [s] mean time walking between stops, and standing still
+WALK_TIME, STAND_TIME = 60.0, 10.0  # [s] mean time walking between stops, and standing still
 WALK_RAMP = 2.0  # [s] to start or stop walking
 
 LEG_INERTIA = 1.0  # [kg m^2] leg and exo about the hip
@@ -40,7 +40,7 @@ POSITION_QUANTUM = 4.26e-5  # [rad] encoder resolution
 VELOCITY_NOISE = 0.03  # [rad/s] sd, measured standing still
 TORQUE_NOISE = 0.05  # [Nm] sd of the measured torque
 FAULT_TORQUE = 11.0  # [Nm] command that trips the drive fault (when enabled)
-DROP_EVERY, STALL_TIME = 5.0, 1.0  # [s] mean time between connection drops, and of the frozen reads after one
+DROP_EVERY, STALL_TIME = 10.0, 1.0  # [s] mean time between connection drops, and of the frozen reads after one
 BRAKE_DAMPING = 3.4  # [Nm s/rad] faulted drives: measured torque = -BRAKE_DAMPING * velocity
 SUBSTEPS = 10  # integration substeps per control step
 
@@ -215,7 +215,8 @@ def simulated_pycandle(seed: int | None = None, drive_fault: bool = False, drop_
 
 
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="control_loop.py on simulated legs")
+    parser = argparse.ArgumentParser(description="a Pi script (the control loop by default) on simulated legs")
+    parser.add_argument("script", nargs="?", default=str(Path(__file__).with_name("control_loop.py")))
     parser.add_argument("--seed", type=int, help="seed of the simulated subject's variability")
     parser.add_argument("--drive-fault", action="store_true",
                         help="a command over 11 Nm drops the connection, the drives brake until re-enabled")
@@ -223,4 +224,5 @@ if __name__ == "__main__":
                         help="the connection to the drives drops at random, mean seconds apart (inf: never)")
     args = parser.parse_args()
     sys.modules["pyCandle"] = simulated_pycandle(args.seed, args.drive_fault, args.drop_every)
-    runpy.run_path(str(Path(__file__).with_name("control_loop.py")), run_name="__main__")
+    sys.argv = [args.script]
+    runpy.run_path(args.script, run_name="__main__")

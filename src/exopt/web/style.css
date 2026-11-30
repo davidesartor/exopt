@@ -2,7 +2,6 @@
 body { margin: 0; background: var(--page); color: var(--ink); font-family: system-ui, -apple-system, "Segoe UI", sans-serif; font-size: 14px; }
 .page { max-width: 1360px; margin: 0 auto; padding: 20px 24px 48px; }
 header { display: flex; align-items: center; gap: 10px; flex-wrap: wrap; margin-bottom: 20px; }
-header h1 { font-size: 18px; margin: 0; font-weight: 650; }
 header > span { color: var(--ink-2); font-size: 13px; }
 .brand { font-weight: 700; font-size: 19px; letter-spacing: -.01em; color: var(--ink) !important; margin-right: 6px; }
 .spacer { flex: 1; }
@@ -10,7 +9,6 @@ header > span { color: var(--ink-2); font-size: 13px; }
   border-radius: 999px; background: var(--surface); font-size: 13px; color: var(--ink-2); }
 .pill b { color: var(--ink); font-weight: 600; }
 .pill:empty { display: none; }
-.pill.warn { color: var(--warn); border-color: var(--warn); background: var(--warn-soft); }
 .dot { width: 8px; height: 8px; border-radius: 50%; background: var(--muted); }
 .dot.ok { background: var(--ok); } .dot.busy { background: var(--busy); } .dot.error { background: var(--err); }
 h2 { font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacing: .06em; color: var(--ink-2); margin: 28px 0 10px; }
@@ -19,35 +17,20 @@ h2 { font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacin
 .hint { color: var(--muted); font-size: 13px; }
 .error-text { color: var(--err); font-size: 13px; }
 
-/* the status: steps, then the headline with its one action */
+/* the status: the headline with its one action */
 .tone-busy { --tone: var(--busy); --tone-soft: var(--busy-soft); }
 .tone-action { --tone: var(--warn); --tone-soft: var(--warn-soft); }
 .tone-ready { --tone: var(--accent); --tone-soft: var(--busy-soft); }
 .tone-ok { --tone: var(--ok); --tone-soft: var(--ok-soft); }
 .tone-error { --tone: var(--err); --tone-soft: var(--err-soft); }
-.stepper { display: flex; gap: 8px; list-style: none; margin: 0 0 12px; padding: 0; }
-.step { flex: 1; display: flex; align-items: center; gap: 8px; padding-top: 10px; border-top: 3px solid var(--border);
-  color: var(--muted); font-size: 13px; }
-.step .num { width: 22px; height: 22px; border-radius: 50%; display: grid; place-items: center; font-size: 12px;
-  font-weight: 650; border: 1.5px solid currentColor; }
-.step.done { color: var(--ink-2); border-top-color: var(--ok); }
-.step.done .num { background: var(--ok); border-color: var(--ok); color: #fff; }
-.step.active { color: var(--ink); font-weight: 650; border-top-color: var(--tone); }
-.step.active .num { background: var(--tone); border-color: var(--tone); color: #fff; }
 .hero { display: flex; align-items: center; justify-content: space-between; gap: 24px; flex-wrap: wrap;
   padding: 22px 26px; border-radius: 14px; background: var(--tone-soft); border: 1px solid var(--tone);
   border-left-width: 6px; }
 .status-row { display: grid; grid-template-columns: minmax(0, 3fr) minmax(0, 2fr); gap: 12px; margin-bottom: 16px; }
 @media (max-width: 900px) { .status-row { grid-template-columns: minmax(0, 1fr); } }
 .hero-text { flex: 1; min-width: 280px; }
-.eyebrow { font-size: 12px; font-weight: 650; letter-spacing: .07em; text-transform: uppercase; color: var(--tone); }
 .title { font-size: 28px; font-weight: 650; letter-spacing: -.01em; margin: 4px 0 6px; }
 .detail { color: var(--ink-2); font-size: 15px; max-width: 75ch; }
-.progress { margin-top: 14px; max-width: 560px; }
-.bar { position: relative; height: 10px; border-radius: 999px; background: var(--border); }
-.bar .fill { height: 100%; border-radius: 999px; background: var(--tone); transition: width .4s; }
-.bar .min { position: absolute; top: -4px; bottom: -4px; width: 2px; background: var(--ink-2); }
-.caption { display: flex; justify-content: space-between; font-size: 12px; color: var(--ink-2); margin-top: 6px; }
 .actions { display: flex; gap: 10px; flex-wrap: wrap; }
 .stack { display: flex; flex-direction: column; gap: 10px; }
 
@@ -59,6 +42,20 @@ h2 { font-size: 13px; font-weight: 650; text-transform: uppercase; letter-spacin
 .tile .label { font-size: 12px; color: var(--ink-2); text-transform: uppercase; letter-spacing: .05em; }
 .tile .value { font-size: 24px; font-weight: 650; margin-top: 4px; font-variant-numeric: tabular-nums; }
 .tile .sub { font-size: 12px; color: var(--muted); margin-top: 2px; }
+/* dcc's own colours, on the page's light or dark tokens (set on body: dcc's :root defaults load after this sheet) */
+body { --Dash-Fill-Inverse-Strong: var(--surface); --Dash-Fill-Interactive-Strong: var(--accent);
+  --Dash-Fill-Interactive-Weak: color-mix(in srgb, var(--ink) 6%, transparent);
+  --Dash-Fill-Primary-Hover: color-mix(in srgb, var(--ink) 5%, transparent);
+  --Dash-Fill-Primary-Active: color-mix(in srgb, var(--ink) 9%, transparent);
+  --Dash-Fill-Disabled: color-mix(in srgb, var(--ink) 12%, transparent);
+  --Dash-Text-Primary: var(--ink); --Dash-Text-Strong: var(--ink); --Dash-Text-Weak: var(--ink-2);
+  --Dash-Text-Disabled: var(--muted); --Dash-Stroke-Strong: var(--axis); --Dash-Stroke-Weak: var(--border);
+  --Dash-Tooltip-Background-Color: var(--surface); --Dash-Tooltip-Border-Color: var(--border); }
+.dash-slider-mark { color: var(--ink-2) !important; font-size: 12px; }
+.diagnosis .field label b { color: var(--ink); font-variant-numeric: tabular-nums; }
+.diagnosis { padding: 16px 20px; margin-bottom: 10px; }
+.diag-slider { margin-top: 16px; max-width: 720px; }
+.diagnosis .tiles { margin: 14px 0 6px; }
 .grid { display: grid; grid-template-columns: repeat(auto-fit, minmax(min(100%, 560px), 1fr)); gap: 10px; margin-bottom: 10px; }
 .controls { display: flex; align-items: center; gap: 8px; flex-wrap: wrap; margin-bottom: 8px; }
 .controls span { color: var(--ink-2); font-size: 13px; }

@@ -116,14 +116,6 @@ def fitted(history: list[experiment.Trial], settings: experiment.Settings) -> li
     return [t for t in history if t.power_assist == settings.power_assist]
 
 
-def best_trial(history: list[experiment.Trial], settings: experiment.Settings) -> experiment.Trial:
-    """The trial whose profile has the lowest posterior mean loss."""
-    key = jr.key(settings.seed)
-    stacked = stack(key, [t.profile for t in history], [t.loss for t in history], [t.se for t in history],
-                    variance_range(settings))
-    return history[int(posterior_means(key, *stacked).argmin())]
-
-
 HELD_CHOICES = {"off": "exo off (zero torque)", "assist": "power assist (full intensity)",
                 "best": "best trial (lowest posterior mean loss)", "trial": "a chosen trial"}
 NO_OFFSET = RBFMixture(jnp.ones((1, 1)), jnp.zeros((1, 1)), jnp.zeros(1))
@@ -135,10 +127,15 @@ def held_profile(exp_dir: str, choice: str, trial: int | None = None) -> tuple[R
         return NO_OFFSET, 0.0, None
     if choice == "assist":
         return POWER_ASSIST, 0.0, None
-    history = experiment.load(exp_dir)
-    settings = experiment.load_settings(exp_dir)
-    repeated = best_trial(fitted(history, settings), settings) if choice == "best" else next(
-        t for t in history if t.index == trial)
+    history, settings = experiment.load(exp_dir), experiment.load_settings(exp_dir)
+    if choice == "best":
+        # the trial whose profile has the lowest posterior mean loss
+        history, key = fitted(history, settings), jr.key(settings.seed)
+        stacked = stack(key, [t.profile for t in history], [t.loss for t in history], [t.se for t in history],
+                        variance_range(settings))
+        repeated = history[int(posterior_means(key, *stacked).argmin())]
+    else:
+        repeated = next(t for t in history if t.index == trial)
     return repeated.profile, repeated.power_assist, repeated.index
 
 

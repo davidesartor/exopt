@@ -4,6 +4,8 @@ import signal
 import time
 
 import jax
+import zmq
+import zmq.utils.monitor
 import jax.numpy as jnp
 import numpy as np
 from bofus.rkhs import RBFMixture
@@ -23,16 +25,15 @@ STILL_TIME = 1.0  # [s] standing still before the logged positions are re-zeroed
 IDLE_TIMEOUT = 300.0  # [s] with nothing connected before the controller exits
 GAIN_RAMP_CYCLES = 2.0  # [gait cycles] ramp of the profile gain between zero and full scale, unless requested
 PROFILE_GRID = np.linspace(0.0, 2 * np.pi, 1025)  # [rad] phases a profile is tabulated at, interpolated per tick
+MANUAL_FREQUENCY = 1.0  # [Hz] of the diagnosis sinusoid
+MANUAL_TIMEOUT = 2.0  # [s] without a diagnosis message before its torque ramps to zero
+MANUAL_SLEW = 2 * MAX_TORQUE  # [Nm/s] fastest change of the diagnosis amplitude and offset
+LEG_MASKS = dict(left=np.array([1.0, 0.0]), right=np.array([0.0, 1.0]), both=np.array([1.0, 1.0]))
 
 
 def unit_phase(phase: Float[np.ndarray, "..."]) -> Float[np.ndarray, "..."]:
     """Gait phase [rad] on [0, 2pi) to the profile domain [-X_MAX, X_MAX)."""
     return X_MAX * (np.asarray(phase) / np.pi - 1.0)
-
-
-def smooth_ramp(progress: float) -> float:
-    """Gain along a ramp: smoothstep of the linear progress on [0, 1], so torque starts and ends with zero slope."""
-    return progress * progress * (3.0 - 2.0 * progress)
 
 
 def power_assist_torque(peak: float, phase: Float[np.ndarray, "p"]) -> Float[np.ndarray, "p"]:
@@ -59,6 +60,48 @@ def profile_torque(
     with np.errstate(divide="ignore"):
         base = np.arctanh(power_assist_torque(power_assist, phase) / MAX_TORQUE)
     return MAX_TORQUE * np.tanh(base + np.asarray(values))
+
+
+class ManualSignal:
+    """Diagnosis torque, gait-independent: amplitude * sin(2pi f t) + offset on the chosen legs, each slewed toward the
+    request, and back to zero once requests stop."""
+
+    def __init__(self):
+        self.requested: dict | None = None
+        self.requested_at = -np.inf
+        self.amplitude = self.offset = 0.0
+        self.mask = np.zeros(2)
+        self.clock = 0.0
+
+    @property
+    def active(self) -> bool:
+        return self.requested is not None or self.amplitude != 0.0 or self.offset != 0.0
+
+    def request(self, message: dict, now: float) -> None:
+        if not self.active:
+            print("diagnosis")
+            self.clock, self.mask = 0.0, LEG_MASKS[message["legs"]].copy()
+        self.requested, self.requested_at = message, now
+
+    def stop(self) -> None:
+        self.requested = None
+
+    def torque(self, now: float, step: float) -> Float[np.ndarray, "2"]:
+        if self.requested is not None and now - self.requested_at > MANUAL_TIMEOUT:
+            print("diagnosis: no requests, ramping down")
+            self.requested = None
+        target = self.requested or dict(amplitude=0.0, offset=0.0)
+        limit = MANUAL_SLEW * step
+        self.amplitude += float(np.clip(target["amplitude"] - self.amplitude, -limit, limit))
+        self.offset += float(np.clip(target["offset"] - self.offset, -limit, limit))
+        # a leg switched on or off fades in or out at the same pace
+        if self.requested is not None:
+            self.mask += np.clip(LEG_MASKS[self.requested["legs"]] - self.mask, -limit / MAX_TORQUE, limit / MAX_TORQUE)
+        self.clock += step
+        signal = self.amplitude * np.sin(2 * np.pi * MANUAL_FREQUENCY * self.clock) + self.offset
+        if not self.active:
+            print("diagnosis off")
+        return np.clip(signal * self.mask, -MAX_TORQUE, MAX_TORQUE)
 
 
 class ProfilePlayer:
@@ -90,12 +133,13 @@ class ProfilePlayer:
         if self.gain == 0.0 and self.requested["id"] not in (None, self.applied_id):
             self.applied_id = self.requested["id"]
             self.table = profile_torque(decode_profile(self.requested), PROFILE_GRID,
-                                        self.requested.get("power_assist", 0.0))
+                                        self.requested["power_assist"])
         target, step = float(self.wanted and engaged), cycles / self.ramp_cycles
         self.gain = min(self.gain + step, target) if self.gain < target else max(self.gain - step, target)
 
     def torque(self, phase: Float[np.ndarray, "2"]) -> Float[np.ndarray, "2"]:
-        return smooth_ramp(self.gain) * np.interp(phase, PROFILE_GRID, self.table, period=2 * np.pi)
+        gain = self.gain**2 * (3 - 2 * self.gain)  # smoothstep: torque starts and ends with zero slope
+        return gain * np.interp(phase, PROFILE_GRID, self.table, period=2 * np.pi)
 
 
 def main() -> None:
@@ -106,14 +150,20 @@ def main() -> None:
 
     with Drives() as drives:
         samples, profiles = streams.controller_link()
-        peers = streams.Peers(samples, profiles)
-        estimator, player = PhaseEstimator(SAMPLING_STEP), ProfilePlayer()
+        # connections open to the bound sockets (dashboards, bo-loops), counted from zmq monitors
+        monitors = [s.get_monitor_socket(zmq.EVENT_ACCEPTED | zmq.EVENT_DISCONNECTED) for s in (samples, profiles)]
+        peers = 0
+        estimator, player, manual = PhaseEstimator(SAMPLING_STEP), ProfilePlayer(), ManualSignal()
         start = last_tick = next_tick = idle_since = still_since = time.monotonic()
         stage, standing_pose = None, None
 
         while True:
             now = time.monotonic()
-            if peers():
+            for monitor in monitors:
+                while monitor.poll(0):
+                    event = zmq.utils.monitor.recv_monitor_message(monitor)["event"]
+                    peers += 1 if event == zmq.EVENT_ACCEPTED else -1
+            if peers:
                 idle_since = now
             elif now - idle_since > IDLE_TIMEOUT:
                 print(f"nothing connected for {IDLE_TIMEOUT / 60:g} min: exiting")
@@ -135,23 +185,38 @@ def main() -> None:
             if stage != previous_stage:
                 print(f"running: gait period {2 * np.pi / estimator.omega:.3f} s" if stage == "running" else stage)
 
-            # zero torque until calibrated, on a drive fault, and ramped down while the subject stands
+            # a diagnosis request releases the profile; a profile request or release ends the diagnosis
+            message = None
+            while profiles.poll(0):
+                message = profiles.recv_json()
+            if message is not None:
+                if message.get("manual"):
+                    manual.request(message, now)
+                    player.request(dict(id=None))
+                else:
+                    manual.stop()
+                    player.request(message)
+
+            # profile torque: zero until calibrated, and ramped down while the subject stands
             torque = np.zeros(2)
             if phase is not None:
-                if (message := streams.latest_message(profiles)) is not None:
-                    player.request(message)
                 player.advance((now - last_tick) * estimator.omega / (2 * np.pi), engaged=stage == "running")
-                if drives.faulted:
-                    player.gain = 0.0
                 torque = player.torque(phase)
+            # the diagnosis torque takes over once the profile is off
+            if manual.active and (phase is None or player.gain == 0.0):
+                player.gain = 0.0
+                torque = manual.torque(now, now - last_tick)
+            # a fault zeroes the torque: the profile and the diagnosis ramp up again after the recovery
+            if drives.faulted:
+                player.gain, manual.amplitude, manual.offset, torque = 0.0, 0.0, 0.0, np.zeros(2)
             last_tick = now
             drives.apply(torque)
 
             columns = dict(phase=phase, position=raw_position - standing_pose, velocity=velocity, torque=torque,
                            measured_torque=measured_torque)
             samples.send_json(
-                dict(time=now - start, stage=stage, profile_id=player.applied_id, gain=player.gain,
-                     drive_fault=drives.faulted)
+                dict(time=now - start, stage=stage, profile_id="manual" if manual.active else player.applied_id,
+                     gain=player.gain, drive_fault=drives.faulted)
                 | {f"{name}_{leg}": None if values is None else float(values[leg])
                    for name, values in columns.items() for leg in (0, 1)}
             )

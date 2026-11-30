@@ -20,7 +20,6 @@ LIVE_ROWS = (("position", "rad"), ("velocity", "rad/s"), ("torque", "Nm"), ("pha
 POWER_BINS = 32
 PHASE = np.linspace(0.0, 2 * math.pi, 241)
 PHASE_CYCLES = PHASE / (2 * math.pi)  # unwrapped, so curves end at 1 instead of jumping back to 0
-LEG_LENGTH = 1.0  # animation units
 CLICKABLE = ("loss", "profiles")  # optimization figures, a click selects a trial
 TRIAL = ("profile", "power", "convergence", "portrait")  # figures of the selected trial
 WEB = Path(__file__).with_name("web")
@@ -72,32 +71,6 @@ def break_wraps(x: np.ndarray, y: np.ndarray, phase: np.ndarray) -> tuple[np.nda
     return np.insert(x, at, np.nan), np.insert(y, at, np.nan)
 
 
-
-def gait_period(s: dict[str, np.ndarray]) -> float | None:
-    """Median time between phase wraps of leg 0."""
-    ok = ~np.isnan(s["phase_0"])
-    wraps = s["time"][ok][1:][np.diff(s["phase_0"][ok]) < -math.pi]
-    return float(np.median(np.diff(wraps))) if len(wraps) >= 3 else None
-
-
-def running_estimate(samples: dict[str, np.ndarray], settings: experiment.Settings
-                     ) -> tuple[np.ndarray, np.ndarray, np.ndarray]:
-    """Sample index, loss and SE at the end of each valid gait from the second on, as experiment.gait_estimate gives them."""
-    power, gaits = experiment.penalized_power(samples, settings.beta), experiment.gait_slices(samples, settings)
-    per_gait = np.array([-power[gait].mean() for gait in gaits])
-    at, loss, se = [], [], []
-    for k in range(2, len(gaits) + 1):
-        at.append(gaits[k - 1].stop - 1)
-        loss.append(-np.concatenate([power[gait] for gait in gaits[:k]]).mean())
-        se.append(per_gait[:k].std(ddof=1) / np.sqrt(k))
-    return np.array(at, int), np.array(loss), np.array(se)
-
-
-def leg_power(samples: dict[str, np.ndarray], leg: int, beta: float) -> np.ndarray:
-    p = samples[f"torque_{leg}"] * samples[f"velocity_{leg}"]
-    return np.where(p < 0, beta * p, p)
-
-
 def axis_style(p: Palette) -> dict:
     return dict(gridcolor=p.grid, linecolor=p.axis, zerolinecolor=p.axis, tickcolor=p.axis, title_font_size=12)
 
@@ -124,18 +97,6 @@ def placeholder(p: Palette, message: str, title: str | None = None, height: int 
     fig.update_xaxes(visible=False)
     fig.update_yaxes(visible=False)
     return styled(p, fig, title, height)
-
-
-def note(p: Palette, fig: go.Figure, text: str) -> go.Figure:
-    """Right-aligned caption above the plot."""
-    return fig.add_annotation(text=text, x=1, y=1, xref="paper", yref="paper", xanchor="right",
-                              yanchor="bottom", showarrow=False, font=dict(color=p.ink_2))
-
-
-def ring(p: Palette, fig: go.Figure, x: float, y: float) -> go.Figure:
-    """Mark the selected trial."""
-    return fig.add_scatter(x=[x], y=[y], mode="markers", name="selected", hoverinfo="skip",
-                           marker=dict(size=18, color="rgba(0,0,0,0)", line=dict(color=p.ink, width=2)))
 
 
 def phase_axis(fig: go.Figure) -> go.Figure:
@@ -187,9 +148,15 @@ def estimate_figure(title: str, samples: dict, settings: experiment.Settings, ru
     """Loss estimate of a segment ± z SE at each valid gait, against the best observed profile's pessimistic mean.
 
     Built as a plain dict, cheap enough to redraw live."""
-    at, loss, se = running_estimate(samples, settings) if len(samples.get("time", [])) > 1 else ([], [], [])
-    if len(at) == 0:
+    # loss and SE at the end of each valid gait from the second on, as experiment.gait_estimate gives them
+    power = experiment.penalized_power(samples, settings.beta) if len(samples.get("time", [])) > 1 else []
+    gaits = experiment.gait_slices(samples, settings) if len(power) else []
+    if len(gaits) < 2:
         return placeholder(p, "waiting for 2 valid gaits", title)
+    per_gait = np.array([-power[gait].mean() for gait in gaits])
+    at = np.array([gait.stop - 1 for gait in gaits[1:]])
+    loss = np.array([-np.concatenate([power[gait] for gait in gaits[:k]]).mean() for k in range(2, len(gaits) + 1)])
+    se = np.array([per_gait[:k].std(ddof=1) / np.sqrt(k) for k in range(2, len(gaits) + 1)])
     z = settings.stop_z
     t = (samples["time"][at] - samples["time"][0]).tolist()
     band = lambda low, high, color, name: dict(
@@ -243,11 +210,24 @@ def live_figure(s: dict[str, np.ndarray], p: Palette = LIGHT, stride: int = LIVE
     return dict(data=data, layout=layout)
 
 
-def experiment_regions(
-    s: dict[str, np.ndarray], history: list[experiment.Trial], events: list[tuple[int, dict]], experiment_time: np.ndarray
-) -> list[tuple[str, float, float]]:
-    """Spans of each sample's part of the experiment: a scored trial, a held run (also a trial), a torque ramp, unscored
-    full torque, a stage."""
+def experiment_figure(exp_dir: str, history: list[experiment.Trial], p: Palette = LIGHT) -> dict:
+    """Leg signals over the whole experiment, shaded by trial and transition; the trials alone before stream records."""
+    s, events = experiment.load_stream(exp_dir, EXPERIMENT_POINTS)
+    recorded = bool(s)
+    if not recorded:
+        if not history:
+            return placeholder(p, "no samples recorded", height=LIVE_HEIGHT).to_plotly_json()
+        keys = [k for k in history[0].samples if k not in ("stage", "profile_id")]
+        s = {k: np.concatenate([t.samples[k] for t in history]).astype(float if k in keys else object)
+             for k in (*keys, "stage", "profile_id")}
+
+    # one clock across controller restarts (each resets its time), the recording's pauses kept
+    raw = s["time"]
+    steps = np.diff(raw, prepend=raw[:1])
+    experiment_time = raw - raw[0] + np.cumsum(np.where(steps < 0, -steps + 0.01, 0.0))
+
+    # each sample's part of the experiment: a scored trial, a held run (also a trial), a torque ramp, unscored full
+    # torque, a stage
     gain, stage = s["gain"], s["stage"]
     labels = np.where(stage != "running", stage, np.where((gain > 0) & (gain < 1), "ramp", np.where(
         gain >= 1, "full torque, not scored", None))).astype(object)
@@ -268,25 +248,7 @@ def experiment_regions(
             if labels[start] is not None:
                 regions.append((labels[start], float(experiment_time[start]), float(experiment_time[k - 1])))
             start = k
-    return regions
 
-
-def experiment_figure(exp_dir: str, history: list[experiment.Trial], p: Palette = LIGHT) -> dict:
-    """Leg signals over the whole experiment, shaded by trial and transition; the trials alone before stream records."""
-    s, events = experiment.load_stream(exp_dir, EXPERIMENT_POINTS)
-    recorded = bool(s)
-    if not recorded:
-        if not history:
-            return placeholder(p, "no samples recorded", height=LIVE_HEIGHT).to_plotly_json()
-        keys = [k for k in history[0].samples if k not in ("stage", "profile_id")]
-        s = {k: np.concatenate([t.samples[k] for t in history]).astype(float if k in keys else object)
-             for k in (*keys, "stage", "profile_id")}
-
-    # one clock across controller restarts (each resets its time), the recording's pauses kept
-    raw = s["time"]
-    steps = np.diff(raw, prepend=raw[:1])
-    experiment_time = raw - raw[0] + np.cumsum(np.where(steps < 0, -steps + 0.01, 0.0))
-    regions = experiment_regions(s, history, events, experiment_time)
     at = np.flatnonzero(np.diff(experiment_time) > GAP) + 1
     numeric = {k: np.insert(v, at, np.nan) for k, v in s.items() if v.dtype != object} | dict(
         time=np.insert(experiment_time, at, np.nan))
@@ -341,7 +303,8 @@ def loss_figure(history: list[experiment.Trial], selected: int | None, p: Palett
                     customdata=data[[best]].tolist(), hovertemplate=hover,
                     marker=dict(size=12, color=p.accent, line=dict(color=p.surface, width=2)))
     if selected in index:
-        ring(p, fig, selected, loss[index == selected][0])
+        fig.add_scatter(x=[selected], y=[loss[index == selected][0]], mode="markers", name="selected", hoverinfo="skip",
+                        marker=dict(size=18, color="rgba(0,0,0,0)", line=dict(color=p.ink, width=2)))
     fig.update_xaxes(title_text="trial", dtick=max(1, len(index) // 12))
     fig.update_yaxes(title_text="loss (±2 SE)")
     return styled(p, fig, title, 320)
@@ -375,7 +338,8 @@ def power_figure(trial: experiment.Trial, p: Palette = LIGHT) -> go.Figure:
     fig = go.Figure().add_hline(y=0, line=dict(color=p.axis, width=1))
     for leg in (0, 1):
         bins = np.clip(np.digitize(cycles(s[f"phase_{leg}"]), edges) - 1, 0, POWER_BINS - 1)
-        power = leg_power(s, leg, trial.settings.beta)
+        power = s[f"torque_{leg}"] * s[f"velocity_{leg}"]
+        power = np.where(power < 0, trial.settings.beta * power, power)
         mean = [power[bins == b].mean() if np.any(bins == b) else np.nan for b in range(POWER_BINS)]
         fig.add_scatter(x=(edges[1:] + edges[:-1]) / 2, y=mean, mode="lines+markers", name=f"leg {leg}",
                         line=dict(color=p.legs[leg], width=2), marker=dict(size=5),
@@ -392,12 +356,6 @@ def portrait_figure(trial: experiment.Trial, p: Palette = LIGHT) -> go.Figure:
     fig.update_xaxes(title_text="position (rad)")
     fig.update_yaxes(title_text="velocity (rad/s)")
     return styled(p, fig, "phase portrait")
-
-
-def trial_summary(trial: experiment.Trial) -> str:
-    s, p = trial.samples, trial.profile
-    return (f"trial {trial.index} · loss {trial.loss:.3f} ± {trial.se:.3f} · {len(experiment.gait_slices(s, trial.settings))} valid gaits, "
-            f"{s['time'][-1] - s['time'][0]:.1f} s · {p.a.shape[-1]} atoms")
 
 
 def css_variables(p: Palette) -> str:
@@ -417,67 +375,3 @@ PAGE_CSS = f"""
   --busy-soft: rgba(90,156,236,.12); --shadow: none; }} }}
 """ + (WEB / "style.css").read_text()
 
-
-def load_trials(exp_dir: str) -> list[experiment.Trial]:
-    """The folder's trials, none if it holds an older format."""
-    try:
-        return experiment.load(exp_dir)
-    except (KeyError, TypeError, ValueError, OSError):
-        return []
-
-
-def review_headline(history: list[experiment.Trial]) -> str:
-    """Trial count and the best trial."""
-    best = min(history, key=lambda t: t.loss)
-    return f"{len(history)} trials · best trial {best.index}, loss {best.loss:.3f}"
-
-
-def animation_figure(history: list[experiment.Trial], swing: float = 45.0, fps: float = 25.0) -> go.Figure:
-    """Side-view animation of the gait: fixed hip pivot, two swinging legs, one segment per trial."""
-    # resample every trial onto a uniform real-time grid
-    segments = []
-    for t in history:
-        s = t.samples
-        times = np.arange(s["time"][0], s["time"][-1], 1.0 / fps)
-        keys = [f"{c}_{leg}" for c in ("position", "torque") for leg in (0, 1)]
-        segments.append((t, {c: np.interp(times, s["time"], s[c]) for c in keys}))
-
-    # one global angle scale so swings are comparable across trials
-    peak = max(np.abs(np.stack([s["position_0"], s["position_1"]])).max() for _, s in segments)
-    scale = math.radians(swing) / peak
-
-    def frame_data(seg: dict, i: int) -> list[go.Scatter]:
-        # angle 0 hangs straight down, positive swings forward (+x)
-        angles = [scale * seg[f"position_{leg}"][i] for leg in (0, 1)]
-        return [
-            go.Scatter(x=[0, LEG_LENGTH * math.sin(a)], y=[0, -LEG_LENGTH * math.cos(a)], mode="lines+markers",
-                       line=dict(color=LIGHT.legs[leg], width=6), marker=dict(size=[14, 8]),
-                       name=f"leg {leg} (torque {seg[f'torque_{leg}'][i]:+.2f} Nm)")
-            for leg, a in enumerate(angles)
-        ]
-
-    def banner(trial: experiment.Trial) -> list[dict]:
-        return [dict(text=f"trial {trial.index} — loss {trial.loss:.2f}", x=0.5, y=1.05,
-                     xref="paper", yref="paper", showarrow=False, font=dict(size=18))]
-
-    # flatten every trial into one frame sequence, the slider jumping to each trial's start
-    frames = [
-        go.Frame(data=frame_data(seg, i), name=f"{t.index}:{i}", layout=go.Layout(annotations=banner(t)))
-        for t, seg in segments
-        for i in range(len(seg["position_0"]))
-    ]
-    fig = go.Figure(data=frame_data(segments[0][1], 0), frames=frames)
-    return fig.update_layout(
-        annotations=banner(segments[0][0]),
-        xaxis=dict(range=[-1.2, 1.2], visible=False),
-        yaxis=dict(range=[-1.3, 0.3], visible=False, scaleanchor="x"),
-        updatemenus=[dict(type="buttons", buttons=[dict(
-            label="Play", method="animate",
-            args=[None, dict(frame=dict(duration=1000.0 / fps, redraw=True), transition=dict(duration=0))],
-        )])],
-        sliders=[dict(currentvalue=dict(prefix="trial "), steps=[
-            dict(label=str(t.index), method="animate",
-                 args=[[f"{t.index}:0"], dict(mode="immediate", frame=dict(duration=0, redraw=True))])
-            for t, _ in segments
-        ])],
-    )
