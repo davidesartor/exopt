@@ -23,7 +23,6 @@ from bofus.rkhs import LRange, RBFMixture, distance
 
 from exopt import experiment, streams
 from exopt.control_loop import MAX_TORQUE, PERIODIC, X_MAX, X_RANGE
-from exopt.review import write_review
 
 MAX_CAPACITY = 1024  # largest history capacity compiled ahead
 A_MAX = 3.0  # atom amplitude box [-A_MAX, A_MAX], wide enough for the tanh to saturate
@@ -208,7 +207,6 @@ def main():
         print(f"Stopped: {error}")
     finally:
         streams.release(profiles)
-        print(f"Review in {write_review(args.exp_dir)}")
 
 
 def collect_segment(samples: zmq.Socket, profiles: zmq.Socket, payload: dict, settings: experiment.Settings) -> tuple[list[dict], str]:

@@ -16,7 +16,6 @@ dependencies = [
 [project.scripts]
 bo-loop = "exopt.optimization_loop:main"
 start = "exopt.dashboard:main"
-exo-review = "exopt.review:main"
 
 [build-system]
 requires = ["hatchling"]
