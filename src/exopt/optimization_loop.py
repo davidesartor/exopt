@@ -8,7 +8,6 @@ import jax.numpy as jnp
 import jax.random as jr
 
 import argparse
-import os
 import signal
 import threading
 import time
@@ -201,8 +200,6 @@ def main():
 
     # SIGINT stops the session cleanly even when launched with it ignored (a background job)
     signal.signal(signal.SIGINT, signal.default_int_handler)
-    if os.name == "nt":  # the dashboard's stop on Windows is a ctrl-break
-        signal.signal(signal.SIGBREAK, signal.default_int_handler)
 
     samples, profiles = streams.driver_link(args.host)
     try:

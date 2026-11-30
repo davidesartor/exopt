@@ -244,7 +244,7 @@ class LocalCommand:
         return self.process.poll()
 
     def interrupt(self) -> None:
-        self.process.send_signal(signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT)
+        self.process.send_signal(signal.SIGINT)
 
     def wait(self, timeout: float) -> None:
         try:
@@ -263,7 +263,7 @@ def forward_server(transport: paramiko.Transport, port: int) -> socketserver.Thr
             except (OSError, paramiko.SSHException):
                 return  # nothing listening on the Pi yet: the client retries
 
-            # one thread per direction, plain blocking reads, so it works on every OS
+            # one thread per direction, plain blocking reads
             def upstream():
                 pipe(self.request.recv, channel.sendall)
                 channel.close()
@@ -278,9 +278,9 @@ def forward_server(transport: paramiko.Transport, port: int) -> socketserver.Thr
             sender.join(timeout=1)
             channel.close()
 
-    # rebind right after a disconnect despite TIME_WAIT; on Windows the same flag would allow double binds
+    # rebind right after a disconnect despite TIME_WAIT
     server = socketserver.ThreadingTCPServer(("127.0.0.1", port), Forward, bind_and_activate=False)
-    server.allow_reuse_address, server.daemon_threads = os.name != "nt", True
+    server.allow_reuse_address = server.daemon_threads = True
     try:
         server.server_bind()
         server.server_activate()
