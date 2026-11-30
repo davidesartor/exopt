@@ -2,6 +2,7 @@
 
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+import importlib.util
 import io
 import json
 import os
@@ -119,7 +120,7 @@ class Tunnel:
         # no project build: it needs hatchling from PyPI, and the Pi may be offline
         self.command = RemoteCommand(transport, (
             f'{warning}export PATH="$HOME/.local/bin:$PATH"; cd {CHECKOUT} && '
-            "uv sync -q --frozen --inexact --no-install-project --group controller && "
+            "uv sync -q --frozen --inexact --no-install-project --no-install-package bofus --group controller && "
             f"PYTHONPATH=src exec uv run --no-sync python {shlex.quote(script)}"))
         return self.command
 
@@ -129,6 +130,9 @@ class Tunnel:
         with tarfile.open(fileobj=archive, mode="w:gz") as tar:
             for name in COPIED:
                 tar.add(REPO / name, name, filter=lambda file: None if "__pycache__" in file.name else file)
+            # bofus too, from this computer's environment: the Pi may be offline and can't fetch its git pin
+            bofus = Path(importlib.util.find_spec("bofus").origin).parent
+            tar.add(bofus, "src/bofus", filter=lambda file: None if "__pycache__" in file.name else file)
         stdin, stdout, stderr = self.client.exec_command(
             f"mkdir -p {CHECKOUT} && cd {CHECKOUT} && rm -rf src && tar -xzf -", timeout=60)
         stdin.write(archive.getvalue())

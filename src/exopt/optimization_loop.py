@@ -38,14 +38,9 @@ def variance_range(settings: experiment.Settings) -> LRange:
                                                                         settings.max_lengthscale))
 
 
-def scaled(profile: RBFMixture, intensity: float) -> RBFMixture:
-    """The profile at an intensity: its amplitudes scaled."""
-    return profile._replace(a=intensity * profile.a)
-
-
 def missing_seeds(history: list[experiment.Trial]) -> list[RBFMixture]:
     """The power assist intensities no trial has measured yet (held runs count)."""
-    seeds = [scaled(POWER_ASSIST, intensity) for intensity in SEED_INTENSITIES]
+    seeds = [POWER_ASSIST._replace(a=intensity * POWER_ASSIST.a) for intensity in SEED_INTENSITIES]
     measured = lambda seed: any(distance(seed, t.profile, None, X_RANGE, PERIODIC) < 1e-2 for t in history)
     return [seed for seed in seeds if not measured(seed)]
 

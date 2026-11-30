@@ -100,7 +100,7 @@ wheels = [
 [[package]]
 name = "bofus"
 version = "0.1.0"
-source = { git = "https://github.com/davidesartor/BOFUS?rev=abf6e1cf898cf80a6974c83a6714432ce4df2850#abf6e1cf898cf80a6974c83a6714432ce4df2850" }
+source = { git = "https://github.com/davidesartor/BOFUS?tag=vendored-exopt#a3dc3ea696671378ba8ec55b5c9b81f74c02b18f" }
 dependencies = [
     { name = "equinox" },
     { name = "jax" },
@@ -499,7 +499,7 @@ optimizer = [
 
 [package.metadata]
 requires-dist = [
-    { name = "bofus", git = "https://github.com/davidesartor/BOFUS?rev=abf6e1cf898cf80a6974c83a6714432ce4df2850" },
+    { name = "bofus", git = "https://github.com/davidesartor/BOFUS?tag=vendored-exopt" },
     { name = "einops", specifier = ">=0.8.2" },
     { name = "jax", specifier = ">=0.10.2" },
     { name = "jaxtyping", specifier = ">=0.3.11" },
