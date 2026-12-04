@@ -1,31 +1,53 @@
 # exopt
 
-Bayesian optimization of exoskeleton torque profiles: the controller on the Pi streams samples over ZMQ, `bo-loop` proposes profiles and records trials.
+Bayesian optimization of exoskeleton torque profiles. The **Pi** runs the controller; the **laptop** runs a dashboard
+that tries profiles while the subject walks and learns which assists best.
 
-Double-click `start.command` (macOS) or `start.desktop` (linux; first time right-click → Allow Launching) for the dashboard, pick a connection and Connect. Connections are edited by hand in `~/.config/exopt/pi.json`, one per network or device: `{"connections": [{"name": ..., "address": ..., "password": ...}]}`. For example:
+## Getting started
 
-| connection | this computer | Pi address |
-| --- | --- | --- |
-| eduroam | on the lab wifi with the Pi | its IP there (`hostname -I` on the Pi; `.local` names don't resolve on eduroam) |
-| exo-pi hotspot | joined to the Pi's own wifi `exo-pi` (it comes up when the lab wifi is out of range) | `10.42.0.1` |
-| mock | anywhere: simulated legs run on this computer, no Pi | `mock` |
+1. **Launch** — double-click `start.command` (macOS), `start.bat` (Windows) or `start.desktop` (linux).
+2. **Connect** — add a connection on the start page and hit Connect. The laptop's code is copied to the Pi and the
+   controller starts there.
+3. **Experiment** — name it, have the subject walk, then *Start optimization* (or *Run a profile* to hold one).
+   Each profile is saved as a trial in `experiments/<date>-<name>/`.
 
-To move the Pi between the lab wifi and its hotspot, run `sudo nmcli con up exo-hotspot` (or `down`) on it, then connect with the other network's connection. On each connect the dashboard copies this computer's `src/`, `pyproject.toml` and `uv.lock` to the Pi as they are (committed or not; no git or internet involved) and runs the controller there.
+| Pi address | when |
+| --- | --- |
+| lab IP (`hostname -I` on the Pi) | same wifi as the Pi |
+| `10.42.0.1` | on the Pi's hotspot `exo-pi` |
+| `10.43.0.1` | ethernet cable to the Pi |
+| `mock` | no Pi: simulated legs |
 
-Diagnose (under Start experiment) drives the legs by hand, calibrated gait or not: no torque, a 1 Hz sinusoid or a constant torque, one at a time with its slider (finer near zero), on the left, right or both legs, with the live signals and each leg's commanded against measured torque. It changes by at most 26 Nm/s and goes to zero on Stop, a drive fault, or 2 s without the dashboard.
+New Pi: run `./pi-setup.sh <hotspot password>` once and reboot.
 
-```bash
-scripts/pi-setup.sh <hotspot password>              # once on the Pi: hostname, hotspot
-uv run --group optimizer start [<dir>]              # dashboard
-uv run --group optimizer bo-loop --exp-dir <dir>    # optimization alone, against a running controller
-uv run --group controller src/exopt/control_loop.py # on the Pi, by hand
+## Code map
+
+```
+Pi                         ZMQ (link.py)        laptop
+controller/control_loop   ── samples ──▶   optimizer/  (bo-loop, hold)
+                          ◀── profiles ──  dashboard/  (the page; starts the optimizer)
 ```
 
-| module | side | what |
-| --- | --- | --- |
-| `control_loop`, `gait_estimation`, `drives_md80` | Pi | control loop, gait phase estimator, MD80 drives |
-| `drives_mock` | laptop | simulated drives swapped in for pyCandle when a connection's address is `mock` |
-| `streams` | both | the ZMQ sample and profile streams |
-| `raspberrypi` | laptop | saved connections and ssh tunnel to the Pi, this computer's code copied to it |
-| `optimization_loop`, `experiment` | laptop | optimization and held runs, settings and trial files |
-| `dashboard`, `figures`, `web/` | laptop | live page, plots |
+| | |
+| --- | --- |
+| `link.py` | ports and profile encoding, shared by both sides |
+| **controller/** | |
+| `control_loop.py` | 100 Hz loop: gait phase → torque from the profile → drives; streams samples |
+| `gait_estimation.py` | gait phase per leg (adaptive oscillators) |
+| `drives_md80.py` · `drives_mock.py` | the real drives · simulated legs |
+| **optimizer/** | |
+| `experiment.py` | settings, loss, gait slicing, stop rule, trial files |
+| `optimization_loop.py` | GP model, acquisition, session loop (`bo-loop`) |
+| `run_profile.py` · `hold.py` | run one profile · hold one until stopped (`hold`) |
+| **dashboard/** | |
+| `app.py` · `figures.py` | the page · its plots |
+| `setup_connection.py` | saved connections, ssh tunnel, code copy, mock |
+
+## Command line
+
+```bash
+uv run --group dashboard start                                     # dashboard
+uv run bo-loop --exp-dir <dir>                                     # optimization
+uv run hold --exp-dir <dir> --profile best                         # hold a profile
+uv run --group controller python -m exopt.controller.control_loop  # controller (Pi)
+```
