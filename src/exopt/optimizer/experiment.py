@@ -3,16 +3,15 @@ from functools import lru_cache
 from pathlib import Path
 import json
 import math
-import threading
 import time
 
 import numpy as np
 from bofus.rkhs import RBFMixture
 
-from exopt.control_loop import decode_profile, encode_profile
+from exopt.controller.drives_md80 import MAX_TORQUE
+from exopt.link import decode_profile, encode_profile
 
-FULL_CYCLE = 0.95 * 2 * np.pi  # phase span of a complete gait, so a cut one (a segment's first) is left out
-STREAM = "stream.jsonl"  # every sample while the experiment is open: {"keys": [...]} headers, value rows, {"event": {...}}
+STREAM = "stream.jsonl"  # every sample while the experiment is open: {"keys": [...]} headers, then value rows
 STREAM_DECIMALS = 5  # of the recorded values
 STREAM_FLUSH = 1.0  # [s] between writes of the recorded samples, so a crash loses little
 
@@ -36,10 +35,14 @@ class Settings(NamedTuple):
     raw_samples: int = 1024
     max_restarts: int = 32
     power_assist: float = 0.0
+    max_torque: float = MAX_TORQUE
+    max_amplitude: float = 3.0
+    seeds: int = 3
+    min_coverage: float = 0.95
 
 
 DEFAULT = Settings()
-SETTINGS_HELP = dict(  # (label, hint) per setting, for the dashboard form and bo-loop --help
+SETTINGS_HELP = dict(  # (label, hint) per setting, for the dashboard form
     atoms=("Atoms per profile", "RBF bumps summed into one torque profile"),
     min_gaits=("Min valid gaits per profile", "at least 2, for a standard error"),
     max_gaits=("Max valid gaits per profile", None),
@@ -56,6 +59,10 @@ SETTINGS_HELP = dict(  # (label, hint) per setting, for the dashboard form and b
     raw_samples=("Acquisition probes", "random candidates scored before refining"),
     max_restarts=("Acquisition restarts", "candidates refined by gradient ascent"),
     power_assist=("Power assist peak (Nm)", "profiles are offsets from torque in phase with the velocity, this peak"),
+    max_torque=("Max torque (Nm)", f"profiles saturate here, at most the drives' {MAX_TORQUE:g}"),
+    max_amplitude=("Max atom amplitude", "before the tanh: 3 saturates it"),
+    seeds=("Power assist seeds", "intensities from 0 to 1 measured before optimizing"),
+    min_coverage=("Min gait phase coverage", "fraction of a cycle a valid gait spans, so cut ones are left out"),
 )
 
 
@@ -100,7 +107,7 @@ def gait_slices(samples: dict, settings: Settings = DEFAULT) -> list[slice]:
             return False
         swing = min(np.ptp(np.asarray(samples[f"position_{leg}"][gait], float)) for leg in (0, 1))
         period = time[gait.stop - 1] - time[gait.start]
-        return bool(not fault[gait].any() and np.ptp(phase[gait]) >= FULL_CYCLE and settings.min_period <= period <= settings.max_period
+        return bool(not fault[gait].any() and np.ptp(phase[gait]) >= settings.min_coverage * 2 * np.pi and settings.min_period <= period <= settings.max_period
                     and swing >= settings.min_swing)
 
     return [gait for gait in map(slice, cuts[:-1], cuts[1:]) if valid(gait)]
@@ -145,25 +152,29 @@ def stop_reason(loss: float, se: float, gaits: int, rule: dict, settings: Settin
 
 
 class Trial(NamedTuple):
+    """A recorded trial and its gait_estimate: loss, its SE from gait to gait, and the valid gaits.
+
+    Profiles run as offsets from power_assist, saturating at max_torque. A held run's trial has held = {choice, repeats, label}."""
+
     index: int
     profile: RBFMixture
     samples: dict[str, np.ndarray]
-    settings: Settings = DEFAULT
-    power_assist: float = 0.0
-
-    @property
-    def loss(self) -> float:
-        """Measured loss: minus the mean penalized power over the valid gaits."""
-        return gait_estimate(self.samples, self.settings)[0]
-
-    @property
-    def se(self) -> float:
-        """Standard error of the measured loss, from gait to gait."""
-        return gait_estimate(self.samples, self.settings)[1]
+    settings: Settings
+    power_assist: float
+    max_torque: float
+    held: dict | None
+    loss: float
+    se: float
+    gaits: int
 
 
-def held_segment(samples: list[dict], settings: Settings) -> list[dict]:
-    """A held run's scored part, as collect_segment's: after the warm-up, up to the last gait's end."""
+def best_trial(history: list[Trial]) -> Trial | None:
+    """The trial of lowest measured loss."""
+    return min(history, key=lambda t: np.nan_to_num(t.loss, nan=np.inf), default=None)
+
+
+def scored_segment(samples: list[dict], settings: Settings) -> list[dict]:
+    """The part of a profile's samples a trial scores: after the warm-up, up to the last gait's end."""
     segment = samples[settings.warmup:]
     phases = [s["phase_0"] for s in segment]
     wraps = [k for k in range(1, len(phases))
@@ -172,14 +183,14 @@ def held_segment(samples: list[dict], settings: Settings) -> list[dict]:
 
 
 def save(exp_dir: str, index: int, profile: RBFMixture, samples: list[dict], settings: Settings,
-         power_assist: float | None = None) -> Trial:
-    """Record a trial's profile, its power assist (the settings' unless given), and its samples, stored column-wise."""
-    power_assist = settings.power_assist if power_assist is None else power_assist
+         power_assist: float, max_torque: float, held: dict | None = None) -> Trial:
+    """Record a trial's profile, its power assist and max torque, and its samples, stored column-wise."""
     columns = {c: [s[c] for s in samples] for c in samples[0]}
     path = Path(exp_dir) / "data" / f"trial{index}.json"
     path.parent.mkdir(parents=True, exist_ok=True)
-    path.write_text(json.dumps(encode_profile(profile) | dict(power_assist=power_assist, samples=columns)))
-    return Trial(index, profile, {c: np.asarray(v) for c, v in columns.items()}, settings, power_assist)
+    path.write_text(json.dumps(encode_profile(profile) | dict(power_assist=power_assist, max_torque=max_torque, held=held, samples=columns)))
+    arrays = {c: np.asarray(v) for c, v in columns.items()}
+    return Trial(index, profile, arrays, settings, power_assist, max_torque, held, *gait_estimate(arrays, settings))
 
 
 def save_current(exp_dir: str, payload: dict) -> None:
@@ -203,35 +214,19 @@ def _read(path: Path, mtime: float, settings: Settings) -> Trial:
     record = json.loads(path.read_text())
     samples = {c: np.asarray(v) for c, v in record["samples"].items()}
     index = int(path.stem.removeprefix("trial"))
-    return Trial(index, decode_profile(record), samples, settings, float(record["power_assist"]))
+    return Trial(index, decode_profile(record), samples, settings, float(record["power_assist"]),
+                 float(record.get("max_torque", MAX_TORQUE)), record.get("held"),
+                 *gait_estimate(samples, settings))
 
 
 class StreamLog:
-    """Appends samples to an experiment's stream file, as value rows under a header of their keys, and tagged events."""
+    """Appends samples to an experiment's stream file, as value rows under a header of their keys."""
 
     def __init__(self):
         self.path, self.out, self.keys, self.flushed = None, None, None, 0.0
-        self.lock = threading.Lock()
 
     def write(self, path: Path | None, sample: dict) -> None:
-        with self.lock:
-            if self._target(path) is None:
-                return
-            if list(sample) != self.keys:
-                self.keys = list(sample)
-                self.out.write(json.dumps(dict(keys=self.keys)) + "\n")
-            self.out.write(json.dumps([round(v, STREAM_DECIMALS) if isinstance(v, float) else v
-                                       for v in sample.values()]) + "\n")
-            if time.monotonic() - self.flushed > STREAM_FLUSH:
-                self.out.flush()
-                self.flushed = time.monotonic()
-
-    def event(self, path: Path, record: dict) -> None:
-        with self.lock:
-            self._target(path).write(json.dumps(dict(event=record)) + "\n")
-            self.out.flush()
-
-    def _target(self, path: Path | None):
+        # a new path (or none) closes the old file and starts a new header
         if path != self.path:
             if self.out is not None:
                 self.out.close()
@@ -239,36 +234,42 @@ class StreamLog:
             if path is not None:
                 path.parent.mkdir(parents=True, exist_ok=True)
                 self.out = path.open("a")
-        return self.out
+        if self.out is None:
+            return
+        if list(sample) != self.keys:
+            self.keys = list(sample)
+            self.out.write(json.dumps(dict(keys=self.keys)) + "\n")
+        self.out.write(json.dumps([round(v, STREAM_DECIMALS) if isinstance(v, float) else v
+                                   for v in sample.values()]) + "\n")
+        if time.monotonic() - self.flushed > STREAM_FLUSH:
+            self.out.flush()
+            self.flushed = time.monotonic()
 
 
-def load_stream(exp_dir: str, max_rows: int) -> tuple[dict[str, np.ndarray], list[tuple[int, dict]]]:
-    """The experiment's samples, thinned to at most max_rows (stage and profile_id as object arrays), and its events,
-    each with the number of rows before it."""
+def load_stream(exp_dir: str, max_rows: int) -> dict[str, np.ndarray]:
+    """The experiment's samples, thinned to at most max_rows (stage and profile_id as object arrays)."""
     try:
         lines = (Path(exp_dir) / "data" / STREAM).read_text().splitlines()
     except OSError:
-        return {}, []
+        return {}
     stride = max(1, math.ceil(len(lines) / max_rows))
-    keys, rows, events = None, [], []
+    keys, rows = None, []
     for number, line in enumerate(lines):
-        is_tag = line.startswith("{")
-        if not is_tag and number % stride:
+        is_header = line.startswith("{")
+        if not is_header and number % stride:
             continue
         try:
             record = json.loads(line)
         except json.JSONDecodeError:  # a line cut short by a crash
             continue
-        if is_tag and "keys" in record:
+        if is_header and "keys" in record:
             keys = record["keys"]
-        elif is_tag:
-            events.append((len(rows), record["event"]))
-        elif keys is not None:
+        elif not is_header and keys is not None:
             rows.append(dict(zip(keys, record)))
     if not rows:
-        return {}, events
+        return {}
     objects = {k: np.array([r.get(k) for r in rows], dtype=object) for k in ("stage", "profile_id")}
-    return columns(rows) | objects, events
+    return columns(rows) | objects
 
 
 def load(exp_dir: str) -> list[Trial]:

@@ -10,8 +10,8 @@ import plotly.graph_objects as go
 from bofus.rkhs import RBFMixture
 from einops import rearrange
 
-from exopt import experiment
-from exopt.control_loop import MAX_TORQUE, PERIODIC, X_MAX, X_RANGE, power_assist_torque, profile_torque, unit_phase
+from exopt.optimizer import experiment
+from exopt.controller.control_loop import MAX_TORQUE, PERIODIC, X_MAX, X_RANGE, power_assist_torque, profile_torque, unit_phase
 
 LIVE_WINDOW = 10.0  # [s] of leg traces in the running view
 LIVE_STRIDE = 3  # plot every 3rd sample of the traces, so a refresh stays cheap
@@ -22,7 +22,6 @@ PHASE = np.linspace(0.0, 2 * math.pi, 241)
 PHASE_CYCLES = PHASE / (2 * math.pi)  # unwrapped, so curves end at 1 instead of jumping back to 0
 CLICKABLE = ("loss", "profiles")  # optimization figures, a click selects a trial
 TRIAL = ("profile", "power", "convergence", "portrait")  # figures of the selected trial
-WEB = Path(__file__).with_name("web")
 EXPERIMENT_POINTS = 60_000  # samples at most in the whole experiment figure
 GAP = 1.0  # [s] without samples that breaks the experiment's lines and spans
 REGION_COLORS = {"held": "rgba(60,170,90,0.20)", "ramp": "rgba(214,160,40,0.20)", "full torque, not scored": "rgba(137,135,129,0.18)",
@@ -110,6 +109,7 @@ def profile_figure(
     label: str = "",
     atoms: bool = False,
     power_assist: float = 0.0,
+    max_torque: float = MAX_TORQUE,
     p: Palette = LIGHT,
 ) -> go.Figure:
     """A profile in Nm over the gait cycle, optionally with its atoms and per-leg torque samples."""
@@ -124,7 +124,7 @@ def profile_figure(
         # each atom's term in Nm before the tanh soft clip: they sum to the profile only where it is far from saturating
         atoms = jax.tree.map(lambda z: rearrange(z, "m ... -> m 1 ..."), profile)
         points = rearrange(unit_phase(PHASE), "p -> p 1")
-        atom_torques = MAX_TORQUE * np.asarray(jax.vmap(lambda x: atoms(x, X_RANGE, PERIODIC))(points)).T
+        atom_torques = max_torque * np.asarray(jax.vmap(lambda x: atoms(x, X_RANGE, PERIODIC))(points)).T
         centers = (np.asarray(profile.x[:, 0]) / X_MAX + 1) / 2
         lengthscales = np.sqrt(np.asarray(profile.l[:, 0])) / (2 * X_MAX)
         for k, (atom_torque, c, ls, a) in enumerate(zip(atom_torques, centers, lengthscales, np.asarray(profile.a))):
@@ -136,7 +136,7 @@ def profile_figure(
         fig.add_scatter(x=PHASE_CYCLES, y=power_assist_torque(power_assist, PHASE), mode="lines", name="power assist",
                         line=dict(color=p.muted, width=1.5, dash="dot"), hoverinfo="skip")
     if profile is not None:
-        fig.add_scatter(x=PHASE_CYCLES, y=profile_torque(profile, PHASE, power_assist), mode="lines",
+        fig.add_scatter(x=PHASE_CYCLES, y=profile_torque(profile, PHASE, power_assist, max_torque), mode="lines",
                         name="profile", line=dict(color=p.ink, width=2),
                         hovertemplate="phase %{x:.2f}<br>%{y:.2f} Nm<extra></extra>")
     fig.update_yaxes(title_text="torque (Nm)")
@@ -212,7 +212,7 @@ def live_figure(s: dict[str, np.ndarray], p: Palette = LIGHT, stride: int = LIVE
 
 def experiment_figure(exp_dir: str, history: list[experiment.Trial], p: Palette = LIGHT) -> dict:
     """Leg signals over the whole experiment, shaded by trial and transition; the trials alone before stream records."""
-    s, events = experiment.load_stream(exp_dir, EXPERIMENT_POINTS)
+    s = experiment.load_stream(exp_dir, EXPERIMENT_POINTS)
     recorded = bool(s)
     if not recorded:
         if not history:
@@ -235,11 +235,10 @@ def experiment_figure(exp_dir: str, history: list[experiment.Trial], p: Palette 
         scored = (s["profile_id"] == t.samples["profile_id"][0]) & (s["time"] >= t.samples["time"][0]) & (
             s["time"] <= t.samples["time"][-1])
         labels[scored] = f"trial {t.index}"
-    held = [(row, e) for row, e in events if e.get("held") in ("start", "stop")]
-    for k, (row, event) in enumerate(held):
-        if event["held"] == "start":
-            stop = held[k + 1][0] if k + 1 < len(held) else len(labels)
-            labels[row:stop] = " ".join(["held", str(event["trial"]), event["choice"], event.get("label", "")]).strip()
+    for t in history:
+        if t.held:
+            labels[s["profile_id"] == t.samples["profile_id"][0]] = " ".join(
+                ["held", str(t.index), t.held["choice"], t.held["label"]]).strip()
 
     # runs of one label, broken where the recording paused
     regions, start = [], 0
@@ -314,7 +313,7 @@ def profiles_figure(history: list[experiment.Trial], selected: int | None, p: Pa
     title = "profiles tried"
     if not history:
         return placeholder(p, "no trials yet", title, 320)
-    best = min(history, key=lambda t: np.nan_to_num(t.loss, nan=np.inf))
+    best = experiment.best_trial(history)
     chosen = next((t for t in history if t.index == selected and t is not best), None)
     others = [t for t in history if t is not best and t is not chosen]
 
@@ -324,7 +323,7 @@ def profiles_figure(history: list[experiment.Trial], selected: int | None, p: Pa
     styles += [(best, p.accent, 2.5, f"best (trial {best.index})", True)]
     styles += [(chosen, p.ink, 2, f"selected (trial {chosen.index})", True)] if chosen else []
     for t, color, width, name, legend in styles:
-        applied = profile_torque(t.profile, PHASE, t.power_assist)
+        applied = profile_torque(t.profile, PHASE, t.power_assist, t.max_torque)
         fig.add_scatter(x=PHASE_CYCLES, y=applied, mode="lines", name=name,
                         showlegend=legend, line=dict(color=color, width=width), customdata=np.full(len(PHASE), t.index),
                         hovertemplate=f"trial {t.index} · loss {t.loss:.3f}<br>%{{y:.2f}} Nm<extra></extra>")
@@ -373,5 +372,5 @@ PAGE_CSS = f"""
   --accent: #3987e5; --ok: #3fb771; --warn: #f0a63a; --err: #ef6464; --busy: #5a9cec;
   --ok-soft: rgba(63,183,113,.12); --warn-soft: rgba(240,166,58,.13); --err-soft: rgba(239,100,100,.13);
   --busy-soft: rgba(90,156,236,.12); --shadow: none; }} }}
-""" + (WEB / "style.css").read_text()
+""" + Path(__file__).with_name("style.css").read_text()
 

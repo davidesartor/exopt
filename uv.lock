@@ -491,7 +491,7 @@ dependencies = [
 controller = [
     { name = "pycandlemab", marker = "sys_platform == 'linux'" },
 ]
-optimizer = [
+dashboard = [
     { name = "dash" },
     { name = "paramiko" },
     { name = "plotly" },
@@ -509,7 +509,7 @@ requires-dist = [
 
 [package.metadata.requires-dev]
 controller = [{ name = "pycandlemab", marker = "sys_platform == 'linux'", specifier = "==1.6.0" }]
-optimizer = [
+dashboard = [
     { name = "dash", specifier = ">=4.4.1" },
     { name = "paramiko", specifier = ">=5.1.0" },
     { name = "plotly", specifier = ">=6.9.0" },

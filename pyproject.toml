@@ -14,8 +14,9 @@ dependencies = [
 ]
 
 [project.scripts]
-bo-loop = "exopt.optimization_loop:main"
-start = "exopt.dashboard:main"
+bo-loop = "exopt.optimizer.optimization_loop:main"
+hold = "exopt.optimizer.hold:main"
+start = "exopt.dashboard.app:main"
 
 [build-system]
 requires = ["hatchling"]
@@ -25,7 +26,7 @@ build-backend = "hatchling.build"
 controller = [
     "pycandlemab==1.6.0 ; sys_platform == 'linux'",
 ]
-optimizer = [
+dashboard = [
     "dash>=4.4.1",
     "paramiko>=5.1.0",
     "plotly>=6.9.0",

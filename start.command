@@ -3,4 +3,4 @@
 cd "$(dirname "$0")" || exit 1
 export PATH="$HOME/.local/bin:$PATH"
 command -v uv >/dev/null || curl -LsSf https://astral.sh/uv/install.sh | sh
-uv run --group optimizer start
+uv run --group dashboard start

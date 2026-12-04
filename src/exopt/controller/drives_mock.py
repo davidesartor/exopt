@@ -3,17 +3,16 @@
 Every random event is memoryless: it happens in each step with the probability its exponential mean time gives."""
 
 import argparse
-import runpy
 import sys
 import time
 from functools import partial
-from pathlib import Path
 from types import SimpleNamespace
 
 import numpy as np
 from jaxtyping import Float
 
-from exopt.control_loop import MAX_TORQUE, SAMPLING_STEP
+from exopt.controller import control_loop
+from exopt.controller.control_loop import MAX_TORQUE, SAMPLING_STEP
 
 # per-leg hip angle over a stride [rad]: mean, then (cos, sin) of harmonics 1-4
 # fitted on 2026-11-06-atoms4 trials 4-19; leg 1's encoder is mirrored, so both fundamentals align
@@ -204,25 +203,15 @@ class SimulatedCandle:
     def end(self) -> None: ...
 
 
-def simulated_pycandle(seed: int | None = None, drive_fault: bool = False, drop_every: float = DROP_EVERY
-                       ) -> SimpleNamespace:
-    """The part of the pyCandle module the drives code uses, its candle moving simulated legs.
-
-    With `drive_fault` a command over FAULT_TORQUE drops the connection; it also drops at random, `drop_every` [s]
-    apart on average (inf: never)."""
-    candle = SimulatedCandle(seed, drive_fault, drop_every)
-    return SimpleNamespace(Candle=lambda baud, printing: candle, CAN_BAUD_1M=None, RAW_TORQUE=None)
-
-
 if __name__ == "__main__":
-    parser = argparse.ArgumentParser(description="a Pi script (the control loop by default) on simulated legs")
-    parser.add_argument("script", nargs="?", default=str(Path(__file__).with_name("control_loop.py")))
+    parser = argparse.ArgumentParser(description="the control loop on simulated legs")
     parser.add_argument("--seed", type=int, help="seed of the simulated subject's variability")
     parser.add_argument("--drive-fault", action="store_true",
                         help="a command over 11 Nm drops the connection, the drives brake until re-enabled")
     parser.add_argument("--drop-every", type=float, default=DROP_EVERY, metavar="SECONDS",
                         help="the connection to the drives drops at random, mean seconds apart (inf: never)")
     args = parser.parse_args()
-    sys.modules["pyCandle"] = simulated_pycandle(args.seed, args.drive_fault, args.drop_every)
-    sys.argv = [args.script]
-    runpy.run_path(args.script, run_name="__main__")
+    # the part of the pyCandle module the drives code uses, its candle moving simulated legs
+    candle = SimulatedCandle(args.seed, args.drive_fault, args.drop_every)
+    sys.modules["pyCandle"] = SimpleNamespace(Candle=lambda baud, printing: candle, CAN_BAUD_1M=None, RAW_TORQUE=None)
+    control_loop.main()
