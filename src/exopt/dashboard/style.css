@@ -90,6 +90,7 @@ button.danger { color: var(--err); border-color: var(--err); background: var(--s
 
 .landing { display: grid; place-items: center; min-height: 60vh; }
 .landing .card { width: min(100%, 520px); padding: 28px 32px; }
+.conn-form { grid-template-columns: 1fr; margin-top: 18px; padding-top: 18px; border-top: 1px solid var(--border); }
 .landing h3 { font-size: 20px; margin: 0 0 6px; }
 .landing p { color: var(--ink-2); margin: 0 0 16px; }
 .landing .controls button { font-size: 15px; padding: 9px 22px; }

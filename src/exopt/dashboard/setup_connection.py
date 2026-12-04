@@ -28,6 +28,7 @@ CONTROLLER = "exopt.controller.control_loop"
 NEW_GROUP = dict(creationflags=subprocess.CREATE_NEW_PROCESS_GROUP) if os.name == "nt" else {}
 INTERRUPT = signal.CTRL_BREAK_EVENT if os.name == "nt" else signal.SIGINT
 MOCK = "mock"  # a connection's address for simulated legs on this computer
+KNOWN_ADDRESSES = {"10.42.0.1": "the Pi's hotspot", "10.43.0.1": "ethernet cable to the Pi", MOCK: "simulated legs here"}
 
 
 def load_connections() -> list[dict]:
@@ -36,6 +37,14 @@ def load_connections() -> list[dict]:
         return json.loads(SETTINGS_FILE.read_text())["connections"]
     except (OSError, ValueError, KeyError):
         return []
+
+
+def save_connections(connections: list[dict]) -> None:
+    """Replace the saved connections, readable only by this user (they hold passwords)."""
+    SETTINGS_FILE.parent.mkdir(parents=True, exist_ok=True)
+    SETTINGS_FILE.touch()
+    SETTINGS_FILE.chmod(0o600)
+    SETTINGS_FILE.write_text(json.dumps(dict(connections=connections), indent=1))
 
 
 def ports_in_use(ports: tuple[int, ...]) -> str | None:

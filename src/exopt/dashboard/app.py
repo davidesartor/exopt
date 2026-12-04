@@ -120,16 +120,35 @@ def main():
         step = 1 if isinstance(default, int) else "any"
         return field(label, number(f"exp-{name}", default, "100%", min=0, step=step), hint)
     hide = dict(display="none")
+    connection_options = lambda saved: [dict(label=f"{c['name']}  ({c['address']})", value=c["name"]) for c in saved]
     # rebuilt on each page load, so hand edits of the connections file show up
     landing = lambda saved: html.Div(id="landing", className="landing", children=html.Div(className="card", children=[
         html.H3("Connect to the exoskeleton"),
         html.P(f"Pick the connection for the network this computer is on (saved in {setup_connection.SETTINGS_FILE})."),
-        dcc.RadioItems(id="pi-connection", value=saved[0]["name"] if saved else None, options=[
-            dict(label=f"{c['name']}  ({c['address']})", value=c["name"]) for c in saved]),
+        dcc.RadioItems(id="pi-connection", value=saved[0]["name"] if saved else None,
+                       options=connection_options(saved)),
         html.Div(className="controls", children=[
             html.Button("Connect", id="connect", className="primary", disabled=not saved),
+            html.Button("Edit", id="conn-edit", disabled=not saved),
+            html.Button("Add", id="conn-add"),
             html.Button("Review finished experiments", id="review-only"),
         ]),
+        html.Div(id="conn-editor", className="form conn-form", style=hide, children=[
+            field("Name", dcc.Input(id="conn-name", placeholder="e.g. eduroam, cable, exo 2", style=dict(width="100%"))),
+            field("Pi address", dcc.Input(id="conn-address", list="conn-addresses", placeholder="IP address or name",
+                                          style=dict(width="100%")),
+                  "lab wifi: its IP there (hostname -I on the Pi) · hotspot 10.42.0.1 · ethernet cable 10.43.0.1 · mock: no Pi"),
+            html.Datalist(id="conn-addresses", children=[
+                html.Option(value=address, label=what) for address, what in setup_connection.KNOWN_ADDRESSES.items()]),
+            field("Password", dcc.Input(id="conn-password", type="password", style=dict(width="100%")),
+                  "the Pi's pi user; blank tries this computer's ssh keys"),
+            html.Div(className="controls", children=[
+                html.Button("Save", id="conn-save", className="primary"), html.Button("Cancel", id="conn-cancel"),
+                html.Button("Delete", id="conn-delete", className="danger"),
+                html.Span(id="conn-note", className="error-text"),
+            ]),
+        ]),
+        dcc.Store(id="conn-editing"),
     ]))
     config = html.Div(id="config", className="modal", style=hide, children=[
         html.Div(className="card", children=[
@@ -436,6 +455,47 @@ def main():
         if state["view"] == "review":  # no controller, no live view
             return hide, dict(), dict(), hide, hide, hide, hide, "Back"
         return hide, dict(), dict(), dict(), dict(), dict(), dict(), "Disconnect"
+
+    @app.callback(
+        Output("conn-editor", "style"), Output("conn-editing", "data"), Output("conn-note", "children"),
+        Output("conn-name", "value"), Output("conn-address", "value"), Output("conn-password", "value"),
+        Output("conn-delete", "style"), Output("pi-connection", "options"), Output("pi-connection", "value"),
+        Output("connect", "disabled"), Output("conn-edit", "disabled"),
+        Input("conn-add", "n_clicks"), Input("conn-edit", "n_clicks"), Input("conn-save", "n_clicks"),
+        Input("conn-delete", "n_clicks"), Input("conn-cancel", "n_clicks"),
+        State("pi-connection", "value"), State("conn-editing", "data"), State("conn-name", "value"),
+        State("conn-address", "value"), State("conn-password", "value"), prevent_initial_call=True,
+    )
+    def edit_connections(_add, _edit, _save, _delete, _cancel, chosen, editing, name, address, password):
+        """Add, edit or delete a saved connection (editing: the name of the one edited, None for a new one)."""
+        saved = setup_connection.load_connections()
+        unchanged = (no_update,) * 4
+        if ctx.triggered_id == "conn-add":
+            return dict(), None, "", "", "", "", hide, *unchanged
+        if ctx.triggered_id == "conn-edit":
+            connection = next((c for c in saved if c["name"] == chosen), None)
+            if connection is None:
+                return hide, None, "", no_update, no_update, no_update, hide, *unchanged
+            return (dict(), chosen, "", connection["name"], connection["address"], connection.get("password", ""),
+                    dict(), *unchanged)
+        others = [c for c in saved if c["name"] != editing]
+        if ctx.triggered_id == "conn-save":
+            name, address = (name or "").strip(), (address or "").strip()
+            problem = ("A connection needs a name and an address." if not name or not address else
+                       f"There is already a connection named {name}." if any(c["name"] == name for c in others) else "")
+            if problem:
+                return no_update, no_update, problem, *(no_update,) * 4, *unchanged
+            edited = dict(name=name, address=address, password=password or "")
+            # in place when edited, last when new
+            saved = [edited if c["name"] == editing else c for c in saved] if editing is not None else saved + [edited]
+            chosen = name
+        elif ctx.triggered_id == "conn-delete" and editing is not None:
+            saved = others
+            chosen = saved[0]["name"] if saved else None
+        if ctx.triggered_id in ("conn-save", "conn-delete"):
+            setup_connection.save_connections(saved)
+        return (hide, None, "", no_update, no_update, no_update, hide, connection_options(saved), chosen,
+                not saved, not saved)
 
     def named_folder(name: str) -> str:
         """An existing experiment folder of that name, else today's new one."""
